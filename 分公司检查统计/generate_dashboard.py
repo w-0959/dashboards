@@ -5,7 +5,6 @@
   动态检查 = table_d93 现场巡查记录      （字段：所属单位_3730135）
   静态检查 = table_d98 重点区域和项目检查（字段：所属单位_3730134）
   隐患排查 = table_d91 隐患排查和整改    （字段：隐患部门_3468055）
-  随手拍   = table_d67 全员随手拍        （字段：隐患部门_3336121）
 输出：自包含 HTML（无外部依赖，可离线/内网打开）
 """
 import datetime
@@ -28,7 +27,6 @@ SOURCES = [
     ("dynamic", "table_d93", "所属单位_3730135", "动态检查"),
     ("static", "table_d98", "所属单位_3730134", "静态检查"),
     ("hazard", "table_d91", "隐患部门_3468055", "隐患排查"),
-    ("snap", "table_d67", "隐患部门_3336121", "随手拍"),
 ]
 
 # 单位名称归一化
@@ -164,14 +162,13 @@ HTML = r"""<!doctype html>
     <div class="kpi a"><div class="lab">动态检查（现场巡查）</div><div class="val" id="k1">-<span class="unit">次</span></div></div>
     <div class="kpi b"><div class="lab">静态检查（重点区域）</div><div class="val" id="k2">-<span class="unit">次</span></div></div>
     <div class="kpi c"><div class="lab">隐患排查（安管）</div><div class="val" id="k3">-<span class="unit">次</span></div></div>
-    <div class="kpi d"><div class="lab">全员随手拍</div><div class="val" id="k4">-<span class="unit">次</span></div></div>
   </div>
 
   <div class="panel">
     <h2>各分公司检查量对比</h2>
     <table>
       <thead><tr>
-        <th>单位</th><th>动态检查</th><th>静态检查</th><th>隐患排查</th><th>随手拍</th><th>合计</th><th style="width:22%">占比</th>
+        <th>单位</th><th>动态检查</th><th>静态检查</th><th>隐患排查</th><th>合计</th><th style="width:22%">占比</th>
       </tr></thead>
       <tbody id="tbody"></tbody>
     </table>
@@ -185,16 +182,15 @@ HTML = r"""<!doctype html>
       <span><i style="background:var(--c1)"></i>动态检查</span>
       <span><i style="background:var(--c2)"></i>静态检查</span>
       <span><i style="background:var(--c3)"></i>隐患排查</span>
-      <span><i style="background:var(--c4)"></i>随手拍</span>
     </div>
   </div>
 
-  <footer>数据来源：草料二维码表单（D93 / D98 / D91 / D67）· 只读统计，不含个人信息</footer>
+  <footer>数据来源：草料二维码表单（D93 现场巡查 / D98 重点区域检查 / D91 隐患排查）· 只读统计，不含个人信息</footer>
 </div>
 
 <script>
 const DATA = __DATA__;
-const TYPES = [["dynamic","动态检查"],["static","静态检查"],["hazard","隐患排查"],["snap","随手拍"]];
+const TYPES = [["dynamic","动态检查"],["static","静态检查"],["hazard","隐患排查"]];
 
 function monthsInRange(range){
   const ms = DATA.months;
@@ -223,7 +219,7 @@ function render(range){
   }).filter(r=>r.total>0).sort((a,b)=>b.total-a.total);
 
   const totals = TYPES.map((_,i)=>rows.reduce((a,r)=>a+r.v[i],0));
-  ["k1","k2","k3","k4"].forEach((id,i)=>{document.getElementById(id).innerHTML = totals[i].toLocaleString() + '<span class="unit">次</span>';});
+  ["k1","k2","k3"].forEach((id,i)=>{document.getElementById(id).innerHTML = totals[i].toLocaleString() + '<span class="unit">次</span>';});
 
   const tbody = document.getElementById("tbody");
   const empty = document.getElementById("empty");

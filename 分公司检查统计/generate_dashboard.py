@@ -23,6 +23,8 @@ PORT = 3306
 USER = "cli_9677100"
 DBNAME = "cli_9677100"
 START = "2025-01-01"          # 统计起点
+# 只统计这四家分公司（顺序即展示优先级，实际按合计排序）
+UNITS = ["生产作业分公司", "设备技术分公司", "散杂货分公司", "综合支援分公司"]
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    "分公司检查统计仪表盘.html")
 
@@ -83,17 +85,7 @@ def build_data():
         months.add(r["m"])
         add(series, norm_unit(r["u"]), "static", r["m"], int(r["n"]))
 
-    # 隐患排查：责任单位口径
-    cur.execute(
-        "SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `隐患部门_3468055` u, COUNT(*) n "
-        "FROM `table_d91` WHERE `记录时间` >= %s GROUP BY m, u", (START,))
-    for r in cur.fetchall():
-        if not r["m"]:
-            continue
-        months.add(r["m"])
-        add(series, norm_unit(r["u"]), "hazard_owner", r["m"], int(r["n"]))
-
-    # 隐患排查：排查单位口径（填报人所在部门）
+    # 隐患排查：按「谁去查」统计（填报人所在部门）
     cur.execute(
         "SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `所在部门_3468070` u, COUNT(*) n "
         "FROM `table_d91` WHERE `记录时间` >= %s GROUP BY m, u", (START,))
@@ -105,6 +97,8 @@ def build_data():
 
     conn.close()
     months = sorted(months)
+    # 只保留四家分公司
+    series = {u: v for u, v in series.items() if u in UNITS}
     units = sorted(series.keys(),
                    key=lambda u: -sum(sum(v.values()) for v in series[u].values()))
     return {
@@ -217,7 +211,7 @@ HTML = r"""<!doctype html>
 
   <footer>
     数据来源：草料二维码表单（D93 现场巡查 / D98 重点区域检查 / D91 隐患排查）· 只读统计，不含个人信息<br>
-    隐患排查口径说明：<b>按排查单位</b>＝填报人所在部门（谁去查的）；<b>按责任单位</b>＝隐患部门（问题归谁管）。默认按排查单位。
+    统计口径：仅统计四家分公司（生产作业、设备技术、散杂货、综合支援）；隐患排查按<b>「谁去查」</b>计（填报人所在部门），不按隐患责任单位。
   </footer>
 </div>
 
@@ -225,11 +219,9 @@ HTML = r"""<!doctype html>
 const DATA = __DATA__;
 const RANGE_LABEL = {month:"本月", quarter:"本季度", year:"本年", all:"全部"};
 
-let hazMode = "rep";   // rep = 按排查单位, owner = 按责任单位
 let range = "month";
 
-function hzKey(){ return hazMode === "rep" ? "hazard_rep" : "hazard_owner"; }
-function hazName(){ return hazMode === "rep" ? "排查单位" : "责任单位"; }
+function hzKey(){ return "hazard_rep"; }
 
 function monthsInRange(){
   const ms = DATA.months;
@@ -260,8 +252,6 @@ function render(){
 
   const totals = [0,1,2].map(i=>rows.reduce((a,r)=>a+r.v[i],0));
   ["k1","k2","k3"].forEach((id,i)=>{document.getElementById(id).innerHTML = totals[i].toLocaleString() + '<span class="unit">次</span>';});
-  document.getElementById("k3lab").textContent = "隐患排查（按" + hazName() + "）";
-  document.getElementById("hth").textContent = "隐患排查（" + hazName() + "）";
 
   const tbody = document.getElementById("tbody");
   const empty = document.getElementById("empty");
@@ -320,20 +310,6 @@ document.querySelectorAll(".tabs button").forEach(b=>{
     document.querySelectorAll(".tabs button").forEach(x=>x.classList.remove("on"));
     b.classList.add("on");
     range = b.dataset.r;
-    render();
-  };
-});
-
-// 隐患排查口径切换
-const seg = document.createElement("div");
-seg.className = "seg";
-seg.innerHTML = '<button data-m="rep" class="on">按排查单位</button><button data-m="owner">按责任单位</button>';
-document.querySelector(".panel h2").after(seg);
-seg.querySelectorAll("button").forEach(b=>{
-  b.onclick = ()=>{
-    seg.querySelectorAll("button").forEach(x=>x.classList.remove("on"));
-    b.classList.add("on");
-    hazMode = b.dataset.m;
     render();
   };
 });

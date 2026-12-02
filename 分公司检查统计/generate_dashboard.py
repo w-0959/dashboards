@@ -4,7 +4,10 @@
 数据来源：草料二维码 RDS
   动态检查 = table_d93 现场巡查记录      （字段：所属单位_3730135）
   静态检查 = table_d98 重点区域和项目检查（字段：所属单位_3730134）
-  隐患排查 = table_d91 隐患排查和整改    （字段：隐患部门_3468055）
+  隐患排查 = table_d91 隐患排查和整改
+       · 隐患部门_3468055 → 责任单位口径（隐患归谁管）
+       · 所在部门_3468070 → 排查单位口径（谁去查的，即填报人所在部门）
+       · 两个口径都统计，页面可切换，默认按「排查单位」
 输出：自包含 HTML（无外部依赖，可离线/内网打开）
 """
 import datetime
@@ -23,18 +26,9 @@ START = "2025-01-01"          # 统计起点
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    "分公司检查统计仪表盘.html")
 
-SOURCES = [
-    ("dynamic", "table_d93", "所属单位_3730135", "动态检查"),
-    ("static", "table_d98", "所属单位_3730134", "静态检查"),
-    ("hazard", "table_d91", "隐患部门_3468055", "隐患排查"),
-]
-
 # 单位名称归一化
 ALIAS = [
     (r"^生产业务部.*|^现场指挥中心.*", "生产业务部"),
-    (r"^管理公司（长合）$", "管理公司（长合）"),
-    (r"^管理公司（港荣）$", "管理公司（港荣）"),
-    (r"^管理公司（长合、港荣）$", "管理公司（长合、港荣）"),
 ]
 
 
@@ -58,32 +52,65 @@ def connect():
                            cursorclass=pymysql.cursors.DictCursor)
 
 
+def add(series, unit, key, month, n):
+    series.setdefault(unit, {}).setdefault(key, {})
+    series[unit][key][month] = series[unit][key].get(month, 0) + n
+
+
 def build_data():
     conn = connect()
     cur = conn.cursor()
     months = set()
-    data = {}
-    for key, table, col, label in SOURCES:
-        cur.execute(
-            f"SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `{col}` u, COUNT(*) n "
-            f"FROM `{table}` WHERE `记录时间` >= %s GROUP BY m, u",
-            (START,),
-        )
-        for r in cur.fetchall():
-            m, u, n = r["m"], norm_unit(r["u"]), int(r["n"])
-            if not m:
-                continue
-            months.add(m)
-            data.setdefault(u, {}).setdefault(key, {})
-            data[u][key][m] = data[u][key].get(m, 0) + n
-    conn.close()
+    series = {}
 
+    # 动态检查
+    cur.execute(
+        "SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `所属单位_3730135` u, COUNT(*) n "
+        "FROM `table_d93` WHERE `记录时间` >= %s GROUP BY m, u", (START,))
+    for r in cur.fetchall():
+        if not r["m"]:
+            continue
+        months.add(r["m"])
+        add(series, norm_unit(r["u"]), "dynamic", r["m"], int(r["n"]))
+
+    # 静态检查
+    cur.execute(
+        "SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `所属单位_3730134` u, COUNT(*) n "
+        "FROM `table_d98` WHERE `记录时间` >= %s GROUP BY m, u", (START,))
+    for r in cur.fetchall():
+        if not r["m"]:
+            continue
+        months.add(r["m"])
+        add(series, norm_unit(r["u"]), "static", r["m"], int(r["n"]))
+
+    # 隐患排查：责任单位口径
+    cur.execute(
+        "SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `隐患部门_3468055` u, COUNT(*) n "
+        "FROM `table_d91` WHERE `记录时间` >= %s GROUP BY m, u", (START,))
+    for r in cur.fetchall():
+        if not r["m"]:
+            continue
+        months.add(r["m"])
+        add(series, norm_unit(r["u"]), "hazard_owner", r["m"], int(r["n"]))
+
+    # 隐患排查：排查单位口径（填报人所在部门）
+    cur.execute(
+        "SELECT DATE_FORMAT(`记录时间`,'%%Y-%%m') m, `所在部门_3468070` u, COUNT(*) n "
+        "FROM `table_d91` WHERE `记录时间` >= %s GROUP BY m, u", (START,))
+    for r in cur.fetchall():
+        if not r["m"]:
+            continue
+        months.add(r["m"])
+        add(series, norm_unit(r["u"]), "hazard_rep", r["m"], int(r["n"]))
+
+    conn.close()
     months = sorted(months)
-    units = sorted(data.keys(), key=lambda u: -sum(sum(v.values()) for v in data[u].values()))
+    units = sorted(series.keys(),
+                   key=lambda u: -sum(sum(v.values()) for v in series[u].values()))
     return {
         "months": months,
         "units": units,
-        "series": data,
+        "series": series,
         "generated": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
         "start": START,
     }
@@ -98,7 +125,7 @@ HTML = r"""<!doctype html>
 <style>
   :root{
     --bg:#f5f7fb; --card:#fff; --line:#e6edf5; --text:#1f2d3d; --sub:#6b7a90;
-    --c1:#1a73e8; --c2:#00a67e; --c3:#f2994a; --c4:#9b59b6;
+    --c1:#1a73e8; --c2:#00a67e; --c3:#f2994a;
   }
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--text);
@@ -119,10 +146,13 @@ HTML = r"""<!doctype html>
   .kpi.a{border-top:3px solid var(--c1)} .kpi.a .val{color:var(--c1)}
   .kpi.b{border-top:3px solid var(--c2)} .kpi.b .val{color:var(--c2)}
   .kpi.c{border-top:3px solid var(--c3)} .kpi.c .val{color:var(--c3)}
-  .kpi.d{border-top:3px solid var(--c4)} .kpi.d .val{color:var(--c4)}
   .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;
          padding:18px 20px;margin-bottom:18px;overflow:hidden}
-  .panel h2{font-size:16px;margin:0 0 14px;font-weight:600}
+  .panel h2{font-size:16px;margin:0 0 14px;font-weight:600;display:flex;align-items:center;gap:12px}
+  .seg{display:flex;gap:4px;background:#eef2f8;padding:3px;border-radius:8px}
+  .seg button{border:0;background:transparent;padding:5px 12px;border-radius:6px;font-size:12px;
+              color:#586a80;cursor:pointer;font-family:inherit}
+  .seg button.on{background:#fff;color:var(--c3);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.07)}
   table{width:100%;border-collapse:collapse;font-size:14px}
   th,td{padding:10px 8px;text-align:right;border-bottom:1px solid #f0f4f9}
   th:first-child,td:first-child{text-align:left}
@@ -137,11 +167,11 @@ HTML = r"""<!doctype html>
   .stack{display:flex;flex-direction:column-reverse;justify-content:flex-start;width:26px;height:100%}
   .stack span{display:block;width:100%}
   .stack .s1{background:var(--c1)} .stack .s2{background:var(--c2)}
-  .stack .s3{background:var(--c3)} .stack .s4{background:var(--c4)}
+  .stack .s3{background:var(--c3)}
   .col .m{font-size:11px;color:var(--sub);margin-top:6px;white-space:nowrap;transform:rotate(-45deg);transform-origin:center}
   .legend{display:flex;gap:16px;font-size:12px;color:var(--sub);margin-top:10px}
   .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px}
-  footer{color:#93a1b3;font-size:12px;margin-top:8px}
+  footer{color:#93a1b3;font-size:12px;margin-top:8px;line-height:1.7}
   .empty{padding:30px;text-align:center;color:var(--sub)}
 </style>
 </head>
@@ -161,14 +191,14 @@ HTML = r"""<!doctype html>
   <div class="kpis">
     <div class="kpi a"><div class="lab">动态检查（现场巡查）</div><div class="val" id="k1">-<span class="unit">次</span></div></div>
     <div class="kpi b"><div class="lab">静态检查（重点区域）</div><div class="val" id="k2">-<span class="unit">次</span></div></div>
-    <div class="kpi c"><div class="lab">隐患排查（安管）</div><div class="val" id="k3">-<span class="unit">次</span></div></div>
+    <div class="kpi c"><div class="lab" id="k3lab">隐患排查（按排查单位）</div><div class="val" id="k3">-<span class="unit">次</span></div></div>
   </div>
 
   <div class="panel">
     <h2>各分公司检查量对比</h2>
     <table>
       <thead><tr>
-        <th>单位</th><th>动态检查</th><th>静态检查</th><th>隐患排查</th><th>合计</th><th style="width:22%">占比</th>
+        <th>单位</th><th>动态检查</th><th>静态检查</th><th id="hth">隐患排查</th><th>合计</th><th style="width:22%">占比</th>
       </tr></thead>
       <tbody id="tbody"></tbody>
     </table>
@@ -185,14 +215,23 @@ HTML = r"""<!doctype html>
     </div>
   </div>
 
-  <footer>数据来源：草料二维码表单（D93 现场巡查 / D98 重点区域检查 / D91 隐患排查）· 只读统计，不含个人信息</footer>
+  <footer>
+    数据来源：草料二维码表单（D93 现场巡查 / D98 重点区域检查 / D91 隐患排查）· 只读统计，不含个人信息<br>
+    隐患排查口径说明：<b>按排查单位</b>＝填报人所在部门（谁去查的）；<b>按责任单位</b>＝隐患部门（问题归谁管）。默认按排查单位。
+  </footer>
 </div>
 
 <script>
 const DATA = __DATA__;
-const TYPES = [["dynamic","动态检查"],["static","静态检查"],["hazard","隐患排查"]];
+const RANGE_LABEL = {month:"本月", quarter:"本季度", year:"本年", all:"全部"};
 
-function monthsInRange(range){
+let hazMode = "rep";   // rep = 按排查单位, owner = 按责任单位
+let range = "month";
+
+function hzKey(){ return hazMode === "rep" ? "hazard_rep" : "hazard_owner"; }
+function hazName(){ return hazMode === "rep" ? "排查单位" : "责任单位"; }
+
+function monthsInRange(){
   const ms = DATA.months;
   if(!ms.length) return [];
   const last = ms[ms.length-1];
@@ -206,20 +245,23 @@ function monthsInRange(range){
   return ms.slice();
 }
 
-function sumFor(unit, type, months){
-  const s = DATA.series[unit]?.[type] || {};
+function sumFor(unit, key, months){
+  const s = DATA.series[unit]?.[key] || {};
   return months.reduce((a,m)=>a+(s[m]||0),0);
 }
 
-function render(range){
-  const months = monthsInRange(range);
+function render(){
+  const months = monthsInRange();
+  const hk = hzKey();
   const rows = DATA.units.map(u=>{
-    const v = TYPES.map(([t])=>sumFor(u,t,months));
+    const v = [sumFor(u,"dynamic",months), sumFor(u,"static",months), sumFor(u,hk,months)];
     return {u, v, total: v.reduce((a,b)=>a+b,0)};
   }).filter(r=>r.total>0).sort((a,b)=>b.total-a.total);
 
-  const totals = TYPES.map((_,i)=>rows.reduce((a,r)=>a+r.v[i],0));
+  const totals = [0,1,2].map(i=>rows.reduce((a,r)=>a+r.v[i],0));
   ["k1","k2","k3"].forEach((id,i)=>{document.getElementById(id).innerHTML = totals[i].toLocaleString() + '<span class="unit">次</span>';});
+  document.getElementById("k3lab").textContent = "隐患排查（按" + hazName() + "）";
+  document.getElementById("hth").textContent = "隐患排查（" + hazName() + "）";
 
   const tbody = document.getElementById("tbody");
   const empty = document.getElementById("empty");
@@ -244,15 +286,15 @@ function render(range){
     tbody.appendChild(tr);
   }
 
-  // 月度趋势（按月汇总全部单位）
   const trend = document.getElementById("trend");
   trend.innerHTML = "";
-  const ms = months.length ? months : [];
-  const allTotals = ms.map(m=>TYPES.map(([t])=>{
-    return DATA.units.reduce((a,u)=>a+((DATA.series[u]?.[t]?.[m])||0),0);
-  }));
+  const allTotals = months.map(m=>[
+    DATA.units.reduce((a,u)=>a+((DATA.series[u]?.dynamic?.[m])||0),0),
+    DATA.units.reduce((a,u)=>a+((DATA.series[u]?.static?.[m])||0),0),
+    DATA.units.reduce((a,u)=>a+((DATA.series[u]?.[hk]?.[m])||0),0),
+  ]);
   const maxV = Math.max(1, ...allTotals.map(v=>v.reduce((a,b)=>a+b,0)));
-  ms.forEach((m,i)=>{
+  months.forEach((m,i)=>{
     const vals = allTotals[i];
     const col = document.createElement("div");
     col.className = "col";
@@ -262,7 +304,7 @@ function render(range){
       const s = document.createElement("span");
       s.className = "s"+(j+1);
       s.style.height = (v/maxV*100)+"%";
-      s.title = `${m} ${TYPES[j][1]}：${v}`;
+      s.title = `${m} ${{1:"动态",2:"静态",3:"隐患"}[j+1]}：${v}`;
       stack.appendChild(s);
     });
     const lab = document.createElement("div");
@@ -277,13 +319,28 @@ document.querySelectorAll(".tabs button").forEach(b=>{
   b.onclick = ()=>{
     document.querySelectorAll(".tabs button").forEach(x=>x.classList.remove("on"));
     b.classList.add("on");
-    render(b.dataset.r);
+    range = b.dataset.r;
+    render();
+  };
+});
+
+// 隐患排查口径切换
+const seg = document.createElement("div");
+seg.className = "seg";
+seg.innerHTML = '<button data-m="rep" class="on">按排查单位</button><button data-m="owner">按责任单位</button>';
+document.querySelector(".panel h2").after(seg);
+seg.querySelectorAll("button").forEach(b=>{
+  b.onclick = ()=>{
+    seg.querySelectorAll("button").forEach(x=>x.classList.remove("on"));
+    b.classList.add("on");
+    hazMode = b.dataset.m;
+    render();
   };
 });
 
 document.getElementById("meta").textContent =
   `数据截至 ${DATA.generated} · 统计区间自 ${DATA.start}`;
-render("month");
+render();
 </script>
 </body>
 </html>
@@ -295,9 +352,8 @@ def main():
     html = HTML.replace("__DATA__", json.dumps(data, ensure_ascii=False))
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
         f.write(html)
-    total = sum(sum(sum(v.values()) for v in u.values()) for u in data["series"].values())
     print(f"OK 生成: {OUT}")
-    print(f"单位 {len(data['units'])} 个，月份 {len(data['months'])} 个，记录合计 {total} 条")
+    print(f"单位 {len(data['units'])} 个，月份 {len(data['months'])} 个")
     print("单位列表: " + "、".join(data["units"]))
 
 
